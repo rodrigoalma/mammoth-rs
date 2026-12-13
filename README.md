@@ -41,8 +41,7 @@ Custom style mappings use mammoth's [style map language](https://github.com/mwil
 
 ```rust
 let options = mammoth::Options {
-    style_map_text: "p[style-name='Aside'] => aside:fresh
-r[style-name='Code'] => code".into(),
+    style_map_text: "p[style-name='Aside'] => aside:fresh\nr[style-name='Code'] => code".into(),
     ..Default::default()
 };
 ```
