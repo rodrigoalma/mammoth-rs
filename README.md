@@ -19,7 +19,7 @@ Feature-complete against python-mammoth 1.13.1, and verified against it: on ever
 | 3. Numbering | Lists and nesting from `numbering.xml` (numbering styles, paragraph-style lists, mixed bullet/numbered nesting), paragraph indents | Done |
 | 4. Style map language | Parser for the full style map language, embedded style maps (read and write), CLI `--style-map` and `--output-dir` | Done |
 | 5. Parity | Markdown output, raw text extraction, document transforms, remaining python-mammoth tests | Done |
-| 6. Upstream | Report the numbering crash to mammoth, share the differential harness | In progress |
+| 6. Upstream | Reported the numbering crash ([python-mammoth#180](https://github.com/mwilliamson/python-mammoth/issues/180)), offered the differential harness to [DaniilPak/mammoth-rs#1](https://github.com/DaniilPak/mammoth-rs/issues/1) | Done |
 
 ## Usage
 
