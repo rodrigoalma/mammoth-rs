@@ -1,0 +1,21 @@
+[package]
+name = "mammoth-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Convert .docx files to clean, semantic HTML. A Rust port of mammoth."
+license = "BSD-2-Clause"
+readme = "README.md"
+keywords = ["docx", "word", "html", "converter", "mammoth"]
+categories = ["parser-implementations", "text-processing"]
+
+[lib]
+name = "mammoth"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mammoth"
+path = "src/main.rs"
+
+[dependencies]
+quick-xml = "0.37"
+zip = { version = "2", default-features = false, features = ["deflate"] }
