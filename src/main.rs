@@ -1,7 +1,7 @@
 //! Command line interface, matching mammoth's:
 //!
 //! ```text
-//! mammoth document.docx [output.html] [--style-map FILE] [--output-dir DIR]
+//! mammoth document.docx [output] [--style-map FILE] [--output-dir DIR] [--output-format html|markdown]
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -9,20 +9,21 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const USAGE: &str =
-    "usage: mammoth <input.docx> [output.html] [--style-map FILE] [--output-dir DIR]";
+const USAGE: &str = "usage: mammoth <input.docx> [output] [--style-map FILE] [--output-dir DIR] [--output-format html|markdown]";
 
 struct Args {
     input: PathBuf,
     output: Option<PathBuf>,
     style_map: Option<PathBuf>,
     output_dir: Option<PathBuf>,
+    output_format: mammoth::OutputFormat,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut positional = Vec::new();
     let mut style_map = None;
     let mut output_dir = None;
+    let mut output_format = mammoth::OutputFormat::Html;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -31,6 +32,13 @@ fn parse_args() -> Result<Args, String> {
             }
             "--output-dir" => {
                 output_dir = Some(args.next().ok_or("--output-dir needs a directory")?.into());
+            }
+            "--output-format" => {
+                output_format = match args.next().as_deref() {
+                    Some("html") => mammoth::OutputFormat::Html,
+                    Some("markdown") => mammoth::OutputFormat::Markdown,
+                    _ => return Err("--output-format must be html or markdown".into()),
+                };
             }
             "-h" | "--help" => return Err(USAGE.into()),
             flag if flag.starts_with("--") => {
@@ -53,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
         output,
         style_map,
         output_dir,
+        output_format,
     })
 }
 
@@ -83,7 +92,10 @@ fn main() -> ExitCode {
         }
     };
 
-    let mut options = mammoth::Options::default();
+    let mut options = mammoth::Options {
+        output_format: args.output_format,
+        ..Default::default()
+    };
     if let Some(path) = &args.style_map {
         match std::fs::read_to_string(path) {
             Ok(text) => options.style_map_text = text,
@@ -110,7 +122,7 @@ fn main() -> ExitCode {
         None => args.output.clone(),
     };
 
-    let result = match mammoth::convert_file_to_html(&args.input, &options) {
+    let result = match mammoth::convert_file(&args.input, &options) {
         Ok(result) => result,
         Err(error) => {
             eprintln!("error: {error}");

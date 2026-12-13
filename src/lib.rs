@@ -18,8 +18,11 @@ pub mod documents;
 mod docx;
 pub mod html;
 pub mod images;
+mod markdown;
+mod raw_text;
 pub mod results;
 pub mod style_map;
+pub mod transforms;
 mod xml;
 
 use std::fmt;
@@ -30,6 +33,16 @@ pub use results::{ConversionResult, Message};
 pub use style_map::{
     DocumentMatcher, HtmlPath, ParagraphMatcher, StyleMapping, StyleMatcher, parse_style_map,
 };
+
+/// What [`convert`] produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutputFormat {
+    #[default]
+    Html,
+    /// Simple Markdown. Like mammoth, prefer HTML plus a dedicated
+    /// HTML-to-Markdown converter when output quality matters.
+    Markdown,
+}
 
 /// Conversion options.
 #[derive(Clone)]
@@ -51,6 +64,11 @@ pub struct Options {
     pub id_prefix: String,
     /// How images become HTML. Defaults to [`images::data_uri`].
     pub convert_image: ImageConverter,
+    /// Applied to the document after reading and before converting.
+    /// See [`transforms`].
+    pub transform_document: Option<transforms::DocumentTransform>,
+    /// HTML (the default) or Markdown.
+    pub output_format: OutputFormat,
     /// Allow reading images the document links to on disk instead of
     /// embedding. Off by default, since a document could point anywhere.
     pub external_file_access: bool,
@@ -66,6 +84,8 @@ impl Default for Options {
             ignore_empty_paragraphs: true,
             id_prefix: String::new(),
             convert_image: images::data_uri(),
+            transform_document: None,
+            output_format: OutputFormat::Html,
             external_file_access: false,
         }
     }
@@ -83,6 +103,7 @@ impl fmt::Debug for Options {
             .field("include_default_style_map", &self.include_default_style_map)
             .field("ignore_empty_paragraphs", &self.ignore_empty_paragraphs)
             .field("id_prefix", &self.id_prefix)
+            .field("output_format", &self.output_format)
             .field("external_file_access", &self.external_file_access)
             .finish_non_exhaustive()
     }
@@ -138,11 +159,55 @@ pub fn convert_to_html(
     bytes: Vec<u8>,
     options: &Options,
 ) -> Result<ConversionResult<String>, Error> {
-    convert(bytes, None, options)
+    let options = Options {
+        output_format: OutputFormat::Html,
+        ..options.clone()
+    };
+    convert_bytes(bytes, None, &options)
+}
+
+/// Convert the bytes of a .docx file in the format chosen by
+/// [`Options::output_format`].
+pub fn convert(bytes: Vec<u8>, options: &Options) -> Result<ConversionResult<String>, Error> {
+    convert_bytes(bytes, None, options)
+}
+
+/// Convert the bytes of a .docx file to Markdown.
+pub fn convert_to_markdown(
+    bytes: Vec<u8>,
+    options: &Options,
+) -> Result<ConversionResult<String>, Error> {
+    let options = Options {
+        output_format: OutputFormat::Markdown,
+        ..options.clone()
+    };
+    convert_bytes(bytes, None, &options)
+}
+
+/// The document's plain text, each paragraph followed by a blank line.
+pub fn extract_raw_text(bytes: Vec<u8>) -> Result<ConversionResult<String>, Error> {
+    let document = read_document(bytes)?;
+    Ok(ConversionResult::new(
+        raw_text::extract_raw_text(&document.value),
+        document.messages,
+    ))
 }
 
 /// Convert a .docx file on disk to HTML.
 pub fn convert_file_to_html(
+    path: impl AsRef<Path>,
+    options: &Options,
+) -> Result<ConversionResult<String>, Error> {
+    let options = Options {
+        output_format: OutputFormat::Html,
+        ..options.clone()
+    };
+    convert_file(path, &options)
+}
+
+/// Convert a .docx file on disk in the format chosen by
+/// [`Options::output_format`].
+pub fn convert_file(
     path: impl AsRef<Path>,
     options: &Options,
 ) -> Result<ConversionResult<String>, Error> {
@@ -157,10 +222,10 @@ pub fn convert_file_to_html(
             }
         })
         .map(Path::to_path_buf);
-    convert(std::fs::read(path)?, base_dir, options)
+    convert_bytes(std::fs::read(path)?, base_dir, options)
 }
 
-fn convert(
+fn convert_bytes(
     bytes: Vec<u8>,
     base_dir: Option<std::path::PathBuf>,
     options: &Options,
@@ -187,7 +252,10 @@ fn convert(
         style_map.extend(style_map::default_style_map());
     }
 
-    let document = docx::read(bytes, &read_options)?;
+    let mut document = docx::read(bytes, &read_options)?;
+    if let Some(transform) = &options.transform_document {
+        document.value = transform(document.value);
+    }
 
     let html = conversion::convert_document(
         &document.value,
@@ -196,6 +264,7 @@ fn convert(
             id_prefix: &options.id_prefix,
             ignore_empty_paragraphs: options.ignore_empty_paragraphs,
             convert_image: &options.convert_image,
+            output_format: options.output_format,
         },
     );
 

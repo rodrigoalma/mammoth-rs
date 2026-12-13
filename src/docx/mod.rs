@@ -430,25 +430,5 @@ fn join_path(parts: &[&str]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn join_path_handles_absolute_parts() {
-        assert_eq!(join_path(&["word", "media/a.png"]), "word/media/a.png");
-        assert_eq!(join_path(&["word", "/media/a.png"]), "/media/a.png");
-        assert_eq!(join_path(&["", "word/document.xml"]), "word/document.xml");
-    }
-
-    #[test]
-    fn relationships_path() {
-        assert_eq!(
-            relationships_path_for("word/document.xml"),
-            "word/_rels/document.xml.rels"
-        );
-        assert_eq!(
-            relationships_path_for("document.xml"),
-            "_rels/document.xml.rels"
-        );
-    }
-}
+#[path = "package_tests.rs"]
+mod tests;

@@ -211,6 +211,43 @@ mod tests {
     }
 
     #[test]
+    fn elements_attributes_and_children() {
+        let root = parse(br#"<body/>"#, NS).unwrap();
+        assert_eq!((root.name.as_str(), root.children.len()), ("body", 0));
+        let root = parse(br#"<body></body>"#, NS).unwrap();
+        assert!(root.children.is_empty());
+        let root = parse(br#"<body name="bob"/>"#, NS).unwrap();
+        assert_eq!(root.attr("name"), Some("bob"));
+        let root = parse(br#"<body>Hello!</body>"#, NS).unwrap();
+        assert_eq!(root.children, vec![XmlNode::Text("Hello!".into())]);
+        let root = parse(br#"<body>Hello!<br/></body>"#, NS).unwrap();
+        assert_eq!(root.children.len(), 2);
+        let root = parse(br#"<body><a/><b/></body>"#, NS).unwrap();
+        let names: Vec<&str> = root.child_elements().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
+    }
+
+    #[test]
+    fn whitespace_between_declaration_and_root_is_ignored() {
+        let root = parse(b"<?xml version=\"1.0\" ?>\n  <body/>", NS).unwrap();
+        assert_eq!(root.name, "body");
+    }
+
+    #[test]
+    fn badly_formed_xml_is_an_error() {
+        assert!(parse(b"<a><b></a>", NS).is_err());
+        assert!(parse(b"", NS).is_err());
+    }
+
+    #[test]
+    fn find_child_returns_first_match_and_ignores_text() {
+        let root = parse(br#"<r>text<a n="1"/><b/><a n="2"/></r>"#, NS).unwrap();
+        assert_eq!(root.find_child("a").and_then(|a| a.attr("n")), Some("1"));
+        assert!(root.find_child("c").is_none());
+        assert!(parse(b"<r/>", NS).unwrap().find_child("a").is_none());
+    }
+
+    #[test]
     fn byte_order_mark_is_ignored() {
         let root = parse(b"\xEF\xBB\xBF<a/>", NS).unwrap();
         assert_eq!(root.name, "a");

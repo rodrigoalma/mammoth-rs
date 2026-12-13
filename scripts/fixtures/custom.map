@@ -1,0 +1,19 @@
+# custom map
+p[style-name='Title'] => h1.title:fresh
+p[style-name='Quote'] => blockquote > p:fresh
+p[style-name^='Heading'] => h2.heading:fresh
+r[style-name='Strong'] => b
+b => strong.bold
+i => em[data-x='1']
+u => span.u
+strike => del
+highlight[color='yellow'] => mark
+all-caps => span.caps
+small-caps => span.sc
+br[type='page'] => hr
+table => table.grid
+p:unordered-list(1) => ul.bullets > li:fresh
+p:ordered-list(2) => ul|ol > li > ol.sub > li:fresh
+comment-reference => sup
+this is not valid
+p[style-name='Normal'] => p:separator('\n')

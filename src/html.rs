@@ -144,44 +144,89 @@ fn is_match(first: &HtmlElement, second: &HtmlElement) -> bool {
         && first.tag.attributes == second.tag.attributes
 }
 
-/// Serialise nodes to an HTML string.
-pub fn write(nodes: &[Node]) -> String {
-    let mut out = String::new();
-    write_nodes(nodes, &mut out);
-    out
+/// Receives the HTML tree as a stream of events. [`HtmlWriter`] produces
+/// HTML; a Markdown writer is used for [`crate::OutputFormat::Markdown`].
+pub trait Writer {
+    fn text(&mut self, text: &str);
+    fn start(&mut self, name: &str, attributes: &Attributes);
+    fn end(&mut self, name: &str);
+    fn self_closing(&mut self, name: &str, attributes: &Attributes);
+    fn finish(self) -> String;
 }
 
-fn write_nodes(nodes: &[Node], out: &mut String) {
+/// Feed nodes to a writer.
+pub fn write_to<W: Writer>(nodes: &[Node], writer: &mut W) {
     for node in nodes {
         match node {
-            Node::Text(value) => escape_into(value, out),
+            Node::Text(value) => writer.text(value),
             Node::ForceWrite => {}
             Node::Element(element) => {
                 let name = element.tag.tag_name();
-                out.push('<');
-                out.push_str(name);
-                for (key, value) in &element.tag.attributes {
-                    out.push(' ');
-                    out.push_str(key);
-                    out.push_str("=\"");
-                    escape_into(value, out);
-                    out.push('"');
-                }
                 if element.is_void() {
-                    out.push_str(" />");
+                    writer.self_closing(name, &element.tag.attributes);
                 } else {
-                    out.push('>');
-                    write_nodes(&element.children, out);
-                    out.push_str("</");
-                    out.push_str(name);
-                    out.push('>');
+                    writer.start(name, &element.tag.attributes);
+                    write_to(&element.children, writer);
+                    writer.end(name);
                 }
             }
         }
     }
 }
 
-fn escape_into(value: &str, out: &mut String) {
+/// Serialise nodes to an HTML string.
+pub fn write(nodes: &[Node]) -> String {
+    let mut writer = HtmlWriter::default();
+    write_to(nodes, &mut writer);
+    writer.finish()
+}
+
+#[derive(Debug, Default)]
+pub struct HtmlWriter {
+    out: String,
+}
+
+impl HtmlWriter {
+    fn open_tag(&mut self, name: &str, attributes: &Attributes) {
+        self.out.push('<');
+        self.out.push_str(name);
+        for (key, value) in attributes {
+            self.out.push(' ');
+            self.out.push_str(key);
+            self.out.push_str("=\"");
+            escape_into(value, &mut self.out);
+            self.out.push('"');
+        }
+    }
+}
+
+impl Writer for HtmlWriter {
+    fn text(&mut self, text: &str) {
+        escape_into(text, &mut self.out);
+    }
+
+    fn start(&mut self, name: &str, attributes: &Attributes) {
+        self.open_tag(name, attributes);
+        self.out.push('>');
+    }
+
+    fn end(&mut self, name: &str) {
+        self.out.push_str("</");
+        self.out.push_str(name);
+        self.out.push('>');
+    }
+
+    fn self_closing(&mut self, name: &str, attributes: &Attributes) {
+        self.open_tag(name, attributes);
+        self.out.push_str(" />");
+    }
+
+    fn finish(self) -> String {
+        self.out
+    }
+}
+
+pub(crate) fn escape_into(value: &str, out: &mut String) {
     for c in value.chars() {
         match c {
             '&' => out.push_str("&amp;"),

@@ -397,3 +397,74 @@ fn simple_list_is_converted_to_list_elements() {
     assert_eq!(result.messages, Vec::<Message>::new());
     assert_eq!(result.value, "<ul><li>Apple</li><li>Banana</li></ul>");
 }
+
+// ---- Markdown, raw text and transforms ----
+
+#[test]
+fn docx_containing_one_paragraph_can_be_converted_to_markdown() {
+    let bytes = std::fs::read(test_data("single-paragraph.docx")).unwrap();
+    let result = mammoth::convert_to_markdown(bytes, &Options::default()).unwrap();
+    assert_eq!(result.value, "Walking on imported air\n\n");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn can_extract_raw_text() {
+    let bytes = std::fs::read(test_data("simple-list.docx")).unwrap();
+    let result = mammoth::extract_raw_text(bytes).unwrap();
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, "Apple\n\nBanana\n\n");
+}
+
+#[test]
+fn transform_document_is_applied_before_conversion() {
+    let options = Options {
+        transform_document: Some(std::sync::Arc::new(
+            |mut document: mammoth::documents::Document| {
+                if let Some(mammoth::documents::Element::Paragraph(paragraph)) =
+                    document.children.first_mut()
+                {
+                    paragraph.style_id = Some("Heading1".into());
+                }
+                document
+            },
+        )),
+        ..Options::default()
+    };
+    let result = convert("single-paragraph.docx", &options);
+    assert_eq!(result.value, "<h1>Walking on imported air</h1>");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn paragraph_transform_only_transforms_paragraphs() {
+    let options = Options {
+        transform_document: Some(mammoth::transforms::paragraphs(|mut paragraph| {
+            paragraph.style_id = Some("Heading1".into());
+            mammoth::documents::Element::Paragraph(paragraph)
+        })),
+        ..Options::default()
+    };
+    let result = convert("single-paragraph.docx", &options);
+    assert_eq!(result.value, "<h1>Walking on imported air</h1>");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+// ---- Options ----
+
+#[test]
+fn custom_style_mappings_come_before_the_default_map() {
+    let result = convert("single-paragraph.docx", &with_style_map("p => h2"));
+    assert_eq!(result.value, "<h2>Walking on imported air</h2>");
+}
+
+#[test]
+fn default_style_map_can_be_turned_off() {
+    let options = Options {
+        include_default_style_map: false,
+        ..Options::default()
+    };
+    // Lists only exist in the default style map.
+    let result = convert("simple-list.docx", &options);
+    assert_eq!(result.value, "<p>Apple</p><p>Banana</p>");
+}
