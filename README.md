@@ -4,7 +4,9 @@ Convert Word documents (.docx) to clean, semantic HTML, in Rust.
 
 This is a port of [mammoth](https://github.com/mwilliamson/python-mammoth) by Michael Williamson. Like mammoth, it maps document *structure* to HTML (a paragraph styled "Heading 1" becomes `<h1>`, bold text becomes `<strong>`, a bulleted list becomes `<ul>`) instead of copying Word's visual formatting. That makes the output a good input for Markdown converters, search indexing and LLM pipelines.
 
-Why a Rust port: the existing Rust .docx crates read and write the file format, but none of them do mammoth's job of turning Word styles into meaningful HTML. Rust document-to-Markdown tools ([markitdown-rs](https://github.com/uhobnil/markitdown-rs), [mdkit](https://crates.io/crates/mdkit)) currently lose headings, lists and links on .docx files for that reason.
+This started as a learning project: port a well-tested library to Rust, test by test, and prove the port matches the original byte for byte. The interesting part is the verification (see [Verification](#verification)): a differential test harness that runs this port and python-mammoth side by side on the same documents, which also turned up a crash in mammoth itself.
+
+If you need a published crate, use [DaniilPak/mammoth-rs](https://github.com/DaniilPak/mammoth-rs) ([crates.io](https://crates.io/crates/mammoth-rs)), an independent port of mammoth.js released before this one. This repo is not published to crates.io to avoid splitting the ecosystem.
 
 ## Status
 
@@ -17,7 +19,7 @@ Feature-complete against python-mammoth 1.13.1, and verified against it: on ever
 | 3. Numbering | Lists and nesting from `numbering.xml` (numbering styles, paragraph-style lists, mixed bullet/numbered nesting), paragraph indents | Done |
 | 4. Style map language | Parser for the full style map language, embedded style maps (read and write), CLI `--style-map` and `--output-dir` | Done |
 | 5. Parity | Markdown output, raw text extraction, document transforms, remaining python-mammoth tests | Done |
-| 6. Release | crates.io, WASM build, markitdown-rs integration | Next |
+| 6. Upstream | Report the numbering crash to mammoth, share the differential harness | In progress |
 
 ## Usage
 
@@ -31,7 +33,7 @@ mammoth document.docx --output-dir out/        # out/document.html plus image fi
 mammoth document.docx --output-format markdown
 ```
 
-Install with `cargo install --path .`. The options match mammoth's own CLI.
+Install from a clone with `cargo install --path .`. The options match mammoth's own CLI.
 
 ### Library
 
@@ -107,7 +109,7 @@ let options = mammoth::Options {
 
 ## Differences from mammoth
 
-- A list that links to a numbering style missing from the document is read as plain paragraphs. python-mammoth (1.13.1) raises an `AttributeError` on such files.
+- A list that links to a numbering style missing from the document is read as plain paragraphs. python-mammoth 1.13.1 raises an `AttributeError` on such files, and mammoth.js has the same code path. Minimal reproduction: [`scripts/repro_numbering_crash.py`](scripts/repro_numbering_crash.py).
 - A hyperlink whose relationship ID is missing from the document produces a warning instead of an exception.
 - Linked images on remote URLs (http/https) are not downloaded; they produce a warning. Local linked images work with `external_file_access`.
 - `convert_to_html` takes bytes, so linked images need `convert_file_to_html` (mammoth's equivalent is passing a file object with no name).

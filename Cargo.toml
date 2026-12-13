@@ -1,5 +1,6 @@
 [package]
 name = "mammoth-rs"
+publish = false
 version = "0.1.0"
 edition = "2024"
 description = "Convert .docx files to clean, semantic HTML. A Rust port of mammoth."
