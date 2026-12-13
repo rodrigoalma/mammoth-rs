@@ -6,7 +6,7 @@
 //! style map below mirrors mammoth's built-in one (minus lists, which arrive
 //! with numbering support).
 
-use crate::documents::BreakType;
+use crate::documents::{BreakType, NumberingLevel};
 use crate::html::{Attributes, Node, Tag};
 
 /// How a style name in a mapping is compared with the document's style name.
@@ -67,10 +67,52 @@ impl StyleMatcher {
     }
 }
 
+/// Matches paragraphs by style and, optionally, list level.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ParagraphMatcher {
+    pub style: StyleMatcher,
+    pub numbering: Option<NumberingLevel>,
+}
+
+impl ParagraphMatcher {
+    /// List items at a 1-based nesting `level`.
+    pub fn list(level: u32, is_ordered: bool) -> Self {
+        ParagraphMatcher {
+            style: StyleMatcher::any(),
+            numbering: Some(NumberingLevel {
+                level_index: (level.saturating_sub(1)).to_string(),
+                is_ordered,
+            }),
+        }
+    }
+
+    pub(crate) fn matches(
+        &self,
+        style_id: Option<&str>,
+        style_name: Option<&str>,
+        numbering: Option<&NumberingLevel>,
+    ) -> bool {
+        self.style.matches(style_id, style_name)
+            && self
+                .numbering
+                .as_ref()
+                .is_none_or(|expected| Some(expected) == numbering)
+    }
+}
+
+impl From<StyleMatcher> for ParagraphMatcher {
+    fn from(style: StyleMatcher) -> Self {
+        ParagraphMatcher {
+            style,
+            numbering: None,
+        }
+    }
+}
+
 /// The left-hand side of a style mapping.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DocumentMatcher {
-    Paragraph(StyleMatcher),
+    Paragraph(ParagraphMatcher),
     Run(StyleMatcher),
     Table(StyleMatcher),
     Bold,
@@ -102,6 +144,17 @@ impl HtmlPath {
     /// A single element. `fresh` elements never merge with a matching neighbour.
     pub fn element(tag_name: &str, fresh: bool) -> Self {
         HtmlPath::Elements(vec![path_element(&[tag_name], fresh)])
+    }
+
+    /// Nested elements, outermost first. Each element is a list of
+    /// alternative tag names (the first is written) and whether it's fresh.
+    pub fn elements(elements: &[(&[&str], bool)]) -> Self {
+        HtmlPath::Elements(
+            elements
+                .iter()
+                .map(|(names, fresh)| path_element(names, *fresh))
+                .collect(),
+        )
     }
 
     pub fn wrap(&self, nodes: Vec<Node>) -> Vec<Node> {
@@ -138,7 +191,11 @@ impl StyleMapping {
 
 /// Mammoth's built-in style map, minus list mappings (coming with numbering).
 pub fn default_style_map() -> Vec<StyleMapping> {
-    use DocumentMatcher::{Paragraph as P, Run as R};
+    use DocumentMatcher::Run as R;
+    #[allow(non_snake_case)]
+    fn P(style: StyleMatcher) -> DocumentMatcher {
+        DocumentMatcher::Paragraph(style.into())
+    }
 
     let fresh = |tag: &str| HtmlPath::element(tag, true);
     let mut map = Vec::new();
@@ -191,6 +248,26 @@ pub fn default_style_map() -> Vec<StyleMapping> {
     push(R(StyleMatcher::name("Footnote anchor")), HtmlPath::empty());
     push(P(StyleMatcher::name("Endnote")), fresh("p"));
     push(R(StyleMatcher::name("Endnote anchor")), HtmlPath::empty());
+
+    // Lists: `p:unordered-list(2) => ul|ol > li > ul > li:fresh` and so on.
+    // Outer levels may be either list type, so a bulleted sub-list can sit
+    // inside a numbered list.
+    for is_ordered in [false, true] {
+        let list_tag = if is_ordered { "ol" } else { "ul" };
+        for level in 1..=5 {
+            let mut elements: Vec<(&[&str], bool)> = Vec::new();
+            for _ in 1..level {
+                elements.push((&["ul", "ol"], false));
+                elements.push((&["li"], false));
+            }
+            elements.push((std::slice::from_ref(&list_tag), false));
+            elements.push((&["li"], true));
+            push(
+                DocumentMatcher::Paragraph(ParagraphMatcher::list(level, is_ordered)),
+                HtmlPath::elements(&elements),
+            );
+        }
+    }
 
     push(R(StyleMatcher::name("Hyperlink")), HtmlPath::empty());
 

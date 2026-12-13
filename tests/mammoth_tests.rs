@@ -315,10 +315,7 @@ fn comments_are_included_when_comment_references_are_mapped() {
     assert_eq!(result.value, expected);
 }
 
-// ---- Not yet ported (later milestones) ----
-
 #[test]
-#[ignore = "milestone 3: numbering and lists"]
 fn simple_list_is_converted_to_list_elements() {
     let result = convert_default("simple-list.docx");
     assert_eq!(result.messages, Vec::<Message>::new());

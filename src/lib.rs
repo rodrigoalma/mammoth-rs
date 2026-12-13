@@ -27,7 +27,7 @@ use std::path::Path;
 
 pub use images::ImageConverter;
 pub use results::{ConversionResult, Message};
-pub use style_map::{DocumentMatcher, HtmlPath, StyleMapping};
+pub use style_map::{DocumentMatcher, HtmlPath, ParagraphMatcher, StyleMapping, StyleMatcher};
 
 /// Conversion options.
 #[derive(Clone)]

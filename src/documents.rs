@@ -99,7 +99,27 @@ pub struct Paragraph {
     pub children: Vec<Element>,
     pub style_id: Option<String>,
     pub style_name: Option<String>,
+    /// Set when the paragraph is a list item.
+    pub numbering: Option<NumberingLevel>,
     pub alignment: Option<String>,
+    pub indent: ParagraphIndent,
+}
+
+/// A list level: which nesting level (as Word's 0-based index string) and
+/// whether the list is numbered or bulleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NumberingLevel {
+    pub level_index: String,
+    pub is_ordered: bool,
+}
+
+/// Paragraph indents, as Word's raw twentieths-of-a-point strings.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ParagraphIndent {
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub first_line: Option<String>,
+    pub hanging: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

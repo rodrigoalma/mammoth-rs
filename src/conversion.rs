@@ -441,9 +441,10 @@ impl<'a> Converter<'a> {
 
 fn matches(matcher: &DocumentMatcher, target: &Target) -> bool {
     match (matcher, target) {
-        (DocumentMatcher::Paragraph(style), Target::Paragraph(paragraph)) => style.matches(
+        (DocumentMatcher::Paragraph(matcher), Target::Paragraph(paragraph)) => matcher.matches(
             paragraph.style_id.as_deref(),
             paragraph.style_name.as_deref(),
+            paragraph.numbering.as_ref(),
         ),
         (DocumentMatcher::Run(style), Target::Run(run)) => {
             style.matches(run.style_id.as_deref(), run.style_name.as_deref())
@@ -463,5 +464,67 @@ fn matches(matcher: &DocumentMatcher, target: &Target) -> bool {
         }
         (DocumentMatcher::Break(expected), Target::Break(actual)) => expected == actual,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{NumberingLevel, Paragraph, Run};
+    use crate::style_map::default_style_map;
+
+    fn list_item(text: &str, level: u32, is_ordered: bool) -> Element {
+        Element::Paragraph(Paragraph {
+            children: vec![Element::Run(Run {
+                children: vec![Element::Text(text.into())],
+                ..Run::default()
+            })],
+            numbering: Some(NumberingLevel {
+                level_index: level.to_string(),
+                is_ordered,
+            }),
+            ..Paragraph::default()
+        })
+    }
+
+    fn convert(children: Vec<Element>) -> ConversionResult<String> {
+        let document = Document {
+            children,
+            ..Document::default()
+        };
+        let style_map = default_style_map();
+        let convert_image = crate::images::data_uri();
+        convert_document(
+            &document,
+            ConvertOptions {
+                style_map: &style_map,
+                id_prefix: "",
+                ignore_empty_paragraphs: true,
+                convert_image: &convert_image,
+            },
+        )
+    }
+
+    #[test]
+    fn nested_and_mixed_lists_match_mammoth() {
+        // Expected output taken from python-mammoth for the same document.
+        let mut children = vec![
+            list_item("a", 0, false),
+            list_item("b", 1, false),
+            list_item("c", 1, true),
+            list_item("d", 0, true),
+            list_item("e", 2, false),
+        ];
+        children.push(Element::Paragraph(Paragraph {
+            children: vec![Element::Text("x".into())],
+            ..Paragraph::default()
+        }));
+        let result = convert(children);
+        assert_eq!(
+            result.value,
+            "<ul><li>a<ul><li>b</li></ul><ol><li>c</li></ol></li></ul>\
+             <ol><li>d<ul><li><ul><li>e</li></ul></li></ul></li></ol><p>x</p>"
+        );
+        assert!(result.messages.is_empty());
     }
 }

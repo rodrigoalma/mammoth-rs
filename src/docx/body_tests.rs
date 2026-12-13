@@ -58,11 +58,13 @@ fn gridspan(value: &str) -> XmlNode {
 // ---- Reading ----
 
 fn read_with(node: XmlNode, styles: &Styles) -> ReadResult {
+    let numbering = Numbering::default();
     let relationships = Relationships::default();
     let content_types = ContentTypes::default();
     let files = Files::default();
     let mut reader = BodyReader::new(PartContext {
         styles,
+        numbering: &numbering,
         relationships: &relationships,
         content_types: &content_types,
         docx: None,
@@ -970,11 +972,13 @@ fn deleted_paragraph_contents_join_the_next_paragraph() {
     );
     let next = x("w:p", &[], vec![run_with_text("Two")]);
     let styles = Styles::default();
+    let numbering = Numbering::default();
     let relationships = Relationships::default();
     let content_types = ContentTypes::default();
     let files = Files::default();
     let mut reader = BodyReader::new(PartContext {
         styles: &styles,
+        numbering: &numbering,
         relationships: &relationships,
         content_types: &content_types,
         docx: None,
@@ -1027,4 +1031,163 @@ fn text_box_paragraphs_are_lifted_after_the_paragraph() {
 fn replace_fragment_swaps_existing_fragment() {
     assert_eq!(replace_fragment("http://a/b#c", "d"), "http://a/b#d");
     assert_eq!(replace_fragment("http://a/b", "d"), "http://a/b#d");
+}
+
+// ---- Numbering ----
+
+fn numbering_xml() -> Numbering {
+    let mut root = XmlElement::new("w:numbering");
+    root.children = vec![
+        x(
+            "w:abstractNum",
+            &[("w:abstractNumId", "1")],
+            vec![
+                x(
+                    "w:lvl",
+                    &[("w:ilvl", "0")],
+                    vec![x("w:numFmt", &[("w:val", "decimal")], vec![])],
+                ),
+                x(
+                    "w:lvl",
+                    &[("w:ilvl", "1")],
+                    vec![x("w:numFmt", &[("w:val", "bullet")], vec![])],
+                ),
+            ],
+        ),
+        x(
+            "w:abstractNum",
+            &[("w:abstractNumId", "2")],
+            vec![x(
+                "w:lvl",
+                &[("w:ilvl", "0")],
+                vec![
+                    x("w:pStyle", &[("w:val", "List")], vec![]),
+                    x("w:numFmt", &[("w:val", "decimal")], vec![]),
+                ],
+            )],
+        ),
+        x(
+            "w:num",
+            &[("w:numId", "42")],
+            vec![x("w:abstractNumId", &[("w:val", "1")], vec![])],
+        ),
+    ];
+    Numbering::read(&root, &Styles::default())
+}
+
+fn read_paragraph_numbering(properties: Vec<XmlNode>) -> Option<NumberingLevel> {
+    let numbering = numbering_xml();
+    let styles = Styles::default();
+    let relationships = Relationships::default();
+    let content_types = ContentTypes::default();
+    let files = Files::default();
+    let mut reader = BodyReader::new(PartContext {
+        styles: &styles,
+        numbering: &numbering,
+        relationships: &relationships,
+        content_types: &content_types,
+        docx: None,
+        files: &files,
+    });
+    let result = reader.read_all(&[x("w:p", &[], vec![x("w:pPr", &[], properties)])]);
+    match &result.elements[0] {
+        Element::Paragraph(paragraph) => paragraph.numbering.clone(),
+        other => panic!("expected paragraph, got {other:?}"),
+    }
+}
+
+fn num_pr(children: Vec<XmlNode>) -> XmlNode {
+    x("w:numPr", &[], children)
+}
+
+fn level(index: &str, is_ordered: bool) -> Option<NumberingLevel> {
+    Some(NumberingLevel {
+        level_index: index.into(),
+        is_ordered,
+    })
+}
+
+#[test]
+fn paragraph_has_no_numbering_without_numbering_properties() {
+    assert_eq!(read_paragraph_numbering(vec![]), None);
+}
+
+#[test]
+fn paragraph_numbering_is_read_from_paragraph_properties() {
+    assert_eq!(
+        read_paragraph_numbering(vec![num_pr(vec![
+            x("w:ilvl", &[("w:val", "1")], vec![]),
+            x("w:numId", &[("w:val", "42")], vec![]),
+        ])]),
+        level("1", false)
+    );
+}
+
+#[test]
+fn paragraph_numbering_is_read_from_paragraph_style() {
+    assert_eq!(
+        read_paragraph_numbering(vec![x("w:pStyle", &[("w:val", "List")], vec![])]),
+        level("0", true)
+    );
+}
+
+#[test]
+fn numbering_properties_take_precedence_over_paragraph_style() {
+    assert_eq!(
+        read_paragraph_numbering(vec![
+            x("w:pStyle", &[("w:val", "List")], vec![]),
+            num_pr(vec![
+                x("w:ilvl", &[("w:val", "1")], vec![]),
+                x("w:numId", &[("w:val", "42")], vec![]),
+            ]),
+        ]),
+        level("1", false)
+    );
+}
+
+#[test]
+fn missing_level_in_numbering_properties_means_level_0() {
+    assert_eq!(
+        read_paragraph_numbering(vec![num_pr(vec![x("w:numId", &[("w:val", "42")], vec![])])]),
+        level("0", true)
+    );
+}
+
+#[test]
+fn numbering_properties_are_ignored_without_num_id() {
+    assert_eq!(
+        read_paragraph_numbering(vec![num_pr(vec![x("w:ilvl", &[("w:val", "1")], vec![])])]),
+        None
+    );
+}
+
+#[test]
+fn indents_are_read_with_fallbacks() {
+    let indent = |attrs: &[(&str, &str)]| {
+        let element = match x("w:ind", attrs, vec![]) {
+            XmlNode::Element(element) => element,
+            _ => unreachable!(),
+        };
+        read_paragraph_indent(&element)
+    };
+    assert_eq!(
+        indent(&[("w:start", "720"), ("w:left", "40")])
+            .start
+            .as_deref(),
+        Some("720")
+    );
+    assert_eq!(indent(&[("w:left", "40")]).start.as_deref(), Some("40"));
+    assert_eq!(
+        indent(&[("w:end", "720"), ("w:right", "40")])
+            .end
+            .as_deref(),
+        Some("720")
+    );
+    assert_eq!(indent(&[("w:right", "40")]).end.as_deref(), Some("40"));
+    assert_eq!(
+        indent(&[("w:firstLine", "1")]).first_line.as_deref(),
+        Some("1")
+    );
+    assert_eq!(indent(&[("w:hanging", "2")]).hanging.as_deref(), Some("2"));
+    assert_eq!(indent(&[]), ParagraphIndent::default());
 }

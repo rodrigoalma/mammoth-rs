@@ -4,6 +4,7 @@ mod body;
 mod content_types;
 mod dingbats;
 mod files;
+mod numbering;
 mod relationships;
 mod styles;
 
@@ -21,6 +22,7 @@ use crate::xml::{self, XmlElement, XmlNode};
 use body::{BodyReader, PartContext};
 use content_types::ContentTypes;
 use files::Files;
+use numbering::Numbering;
 use relationships::Relationships;
 use styles::Styles;
 
@@ -170,6 +172,7 @@ struct PartPaths {
     comments: String,
     endnotes: String,
     footnotes: String,
+    numbering: String,
     styles: String,
 }
 
@@ -177,6 +180,7 @@ struct PartPaths {
 struct PackageReader {
     docx: DocxFile,
     styles: Styles,
+    numbering: Numbering,
     content_types: ContentTypes,
     files: Files,
 }
@@ -196,6 +200,7 @@ impl PackageReader {
             .read_relationships(&relationships_path_for(name))?;
         let mut reader = BodyReader::new(PartContext {
             styles: &self.styles,
+            numbering: &self.numbering,
             relationships: &relationships,
             content_types: &self.content_types,
             docx: Some(&self.docx),
@@ -221,9 +226,15 @@ pub(crate) fn read(
         .map(|root| Styles::read(&root))
         .unwrap_or_default();
 
+    let numbering = docx
+        .try_read_xml(&part_paths.numbering)?
+        .map(|root| Numbering::read(&root, &styles))
+        .unwrap_or_default();
+
     let package = PackageReader {
         docx,
         styles,
+        numbering,
         content_types,
         files: Files {
             base: options.base_dir.clone(),
@@ -367,6 +378,7 @@ fn find_part_paths(docx: &DocxFile) -> Result<PartPaths, Error> {
         comments: find("comments"),
         endnotes: find("endnotes"),
         footnotes: find("footnotes"),
+        numbering: find("numbering"),
         styles: find("styles"),
         main_document: main_document.clone(),
     })

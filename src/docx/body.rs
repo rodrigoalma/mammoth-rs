@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use crate::documents::{
-    self, BreakType, Element, Hyperlink, Image, NoteType, Paragraph, Run, Table, TableCell,
-    TableRow, VerticalAlignment,
+    self, BreakType, Element, Hyperlink, Image, NoteType, NumberingLevel, Paragraph,
+    ParagraphIndent, Run, Table, TableCell, TableRow, VerticalAlignment,
 };
 use crate::results::Message;
 use crate::xml::{NULL_ELEMENT, XmlElement, XmlNode};
@@ -14,6 +14,7 @@ use super::DocxFile;
 use super::content_types::ContentTypes;
 use super::dingbats;
 use super::files::Files;
+use super::numbering::Numbering;
 use super::relationships::Relationships;
 use super::styles::{Style, Styles};
 
@@ -150,6 +151,7 @@ enum ComplexField {
 /// Everything a body reader needs from the rest of the package.
 pub(crate) struct PartContext<'a> {
     pub styles: &'a Styles,
+    pub numbering: &'a Numbering,
     pub relationships: &'a Relationships,
     pub content_types: &'a ContentTypes,
     pub docx: Option<&'a DocxFile>,
@@ -259,6 +261,11 @@ impl<'a> BodyReader<'a> {
             "Paragraph",
             &self.context.styles.paragraph,
         );
+        let numbering = self.read_numbering_properties(
+            style_id.as_deref(),
+            properties.find_child_or_null("w:numPr"),
+        );
+        let indent = read_paragraph_indent(properties.find_child_or_null("w:ind"));
         let children = self.read_all(&children_xml);
 
         with_leading_messages(messages, children)
@@ -267,10 +274,35 @@ impl<'a> BodyReader<'a> {
                     children,
                     style_id,
                     style_name,
+                    numbering,
                     alignment,
+                    indent,
                 })
             })
             .append_extra()
+    }
+
+    fn read_numbering_properties(
+        &self,
+        paragraph_style_id: Option<&str>,
+        element: &XmlElement,
+    ) -> Option<NumberingLevel> {
+        let numbering = self.context.numbering;
+        let num_id = element.find_child_or_null("w:numId").attr("w:val");
+        let level_index = element.find_child_or_null("w:ilvl").attr("w:val");
+
+        if let (Some(num_id), Some(level_index)) = (num_id, level_index) {
+            return numbering.find_level(num_id, level_index);
+        }
+
+        if let Some(level) =
+            paragraph_style_id.and_then(|id| numbering.find_level_by_paragraph_style_id(id))
+        {
+            return Some(level);
+        }
+
+        // Malformed documents may omit w:ilvl; assume level 0.
+        num_id.and_then(|num_id| numbering.find_level(num_id, "0"))
     }
 
     fn run(&mut self, element: &XmlElement) -> ReadResult {
@@ -903,6 +935,22 @@ fn parse_hyperlink_instruction(instr_text: &str) -> Option<(String, bool)> {
         .map(|index| index + first.len_utf8())
         .unwrap_or(rest.len());
     Some((rest[..end].to_string(), is_anchor))
+}
+
+fn read_paragraph_indent(element: &XmlElement) -> ParagraphIndent {
+    let either = |first: &str, second: &str| {
+        element
+            .attr(first)
+            .filter(|value| !value.is_empty())
+            .or_else(|| element.attr(second))
+            .map(str::to_string)
+    };
+    ParagraphIndent {
+        start: either("w:start", "w:left"),
+        end: either("w:end", "w:right"),
+        first_line: element.attr("w:firstLine").map(str::to_string),
+        hanging: element.attr("w:hanging").map(str::to_string),
+    }
 }
 
 fn read_boolean_element(element: Option<&XmlElement>) -> bool {
