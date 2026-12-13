@@ -21,6 +21,18 @@ for message in &result.messages {
 }
 ```
 
+Images are embedded as data URIs by default. Pass `convert_image` to handle them differently, e.g. write them to files:
+
+```rust
+let options = mammoth::Options {
+    convert_image: mammoth::images::img_element(|image| {
+        // save image.data somewhere, then point src at it
+        Ok([("src".to_string(), "images/1.png".to_string())].into())
+    }),
+    ..Default::default()
+};
+```
+
 Custom style mappings are built in code for now (the style map text language is coming in milestone 4):
 
 ```rust
@@ -40,19 +52,21 @@ Ported test by test from python-mammoth, using its own test documents. Output is
 | Milestone | Scope | Status |
 |---|---|---|
 | 1. Skeleton | Package reading, styles, paragraphs, runs (bold, italic, underline, strikethrough, caps, super/subscript, highlight), hyperlinks, bookmarks, breaks, tabs, text boxes, deleted paragraphs, default style map, HTML clean-up and writer, CLI | Done |
-| 2. Body parser | Tables (merged cells, header rows), images, footnotes, endnotes, comments, complex fields, checkboxes, symbols | Next |
-| 3. Numbering | Lists and nesting from `numbering.xml` | Planned |
+| 2. Body parser | Tables (merged cells, header rows), images (embedded, linked, custom converters), footnotes, endnotes, comments, field-code hyperlinks, checkboxes, Wingdings/Symbol characters | Done |
+| 3. Numbering | Lists and nesting from `numbering.xml` | Next |
 | 4. Style map language | Parser for `p[style-name='Heading 1'] => h1:fresh`, embedded style maps | Planned |
 | 5. Parity | All python-mammoth tests ported and passing, raw text extraction | Planned |
 | 6. Release | crates.io, WASM build, Markdown via `htmd`, markitdown-rs integration | Planned |
 
-Fixture parity with python-mammoth today: 9 of 17 documents produce identical HTML. The rest use features from later milestones.
+Parity with python-mammoth today (HTML and warnings both compared): 15 of 17 fixture documents, plus 6 of 6 larger generated documents with mixed formatting, merged and nested tables, links and images. The 2 remaining fixtures need lists and embedded style maps.
 
 Run `cargo test -- --ignored` to see the ported tests still waiting on later milestones.
 
 ## Differences from mammoth
 
 - A hyperlink whose relationship ID is missing from the document produces a warning instead of an exception.
+- Linked images on remote URLs (http/https) are not downloaded; they produce a warning. Local linked images work with `external_file_access`.
+- `convert_to_html` takes bytes, so linked images need `convert_file_to_html` (mammoth's equivalent is passing a file object with no name).
 
 ## License
 

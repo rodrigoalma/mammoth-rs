@@ -17,5 +17,9 @@ name = "mammoth"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.22"
 quick-xml = "0.37"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+base64 = "0.22"

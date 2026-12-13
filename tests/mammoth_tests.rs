@@ -2,7 +2,8 @@
 //! Tests for features not yet ported are listed at the bottom as `#[ignore]`
 //! so progress toward parity is visible with `cargo test -- --ignored`.
 
-use mammoth::{DocumentMatcher, HtmlPath, Message, Options, StyleMapping};
+use base64::Engine;
+use mammoth::{DocumentMatcher, HtmlPath, Message, Options, StyleMapping, html, images};
 
 fn convert(name: &str, options: &Options) -> mammoth::ConversionResult<String> {
     let path = format!("{}/tests/test-data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -122,29 +123,118 @@ fn invalid_file_is_an_error_not_a_panic() {
     assert!(result.is_err());
 }
 
-// ---- Not yet ported (later milestones) ----
+const TINY_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAAXNSR0IArs4c6QAAAAlwSFlzAAAOvgAADr4B6kKxwAAAABNJREFUKFNj/M+ADzDhlWUYqdIAQSwBE8U+X40AAAAASUVORK5CYII=";
 
-#[test]
-#[ignore = "milestone 3: numbering and lists"]
-fn simple_list_is_converted_to_list_elements() {
-    let result = convert_default("simple-list.docx");
-    assert_eq!(result.messages, Vec::<Message>::new());
-    assert_eq!(result.value, "<ul><li>Apple</li><li>Banana</li></ul>");
+fn tiny_png_html() -> String {
+    format!(r#"<p><img src="data:image/png;base64,{TINY_PNG}" /></p>"#)
+}
+
+fn test_data(name: &str) -> String {
+    format!("{}/tests/test-data/{name}", env!("CARGO_MANIFEST_DIR"))
 }
 
 #[test]
-#[ignore = "milestone 2: images"]
 fn inline_images_referenced_by_path_relative_to_part_are_included_in_output() {
     let result = convert_default("tiny-picture.docx");
-    assert_eq!(
-        result.value,
-        r#"<p><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAAXNSR0IArs4c6QAAAAlwSFlzAAAOvgAADr4B6kKxwAAAABNJREFUKFNj/M+ADzDhlWUYqdIAQSwBE8U+X40AAAAASUVORK5CYII=" /></p>"#
-    );
+    assert_eq!(result.value, tiny_png_html());
     assert_eq!(result.messages, Vec::<Message>::new());
 }
 
 #[test]
-#[ignore = "milestone 2: tables"]
+fn inline_images_referenced_by_path_relative_to_base_are_included_in_output() {
+    let result = convert_default("tiny-picture-target-base-relative.docx");
+    assert_eq!(result.value, tiny_png_html());
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn when_external_file_access_is_enabled_external_images_are_included() {
+    let options = Options {
+        external_file_access: true,
+        ..Options::default()
+    };
+    let result = convert("external-picture.docx", &options);
+    assert_eq!(result.value, tiny_png_html());
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn external_images_need_a_file_path_to_be_resolved() {
+    let options = Options {
+        external_file_access: true,
+        ..Options::default()
+    };
+    let bytes = std::fs::read(test_data("external-picture.docx")).unwrap();
+    let result = mammoth::convert_to_html(bytes, &options).unwrap();
+    assert_eq!(result.value, "");
+    assert_eq!(
+        result.messages,
+        vec![Message::warning(
+            "could not find external image 'tiny-picture.png', fileobj has no name"
+        )]
+    );
+}
+
+#[test]
+fn external_file_access_is_disabled_by_default() {
+    let result = convert_default("external-picture.docx");
+    assert_eq!(result.value, "");
+    assert_eq!(
+        result.messages,
+        vec![Message::warning(
+            "could not open external image 'tiny-picture.png', external file access is disabled"
+        )]
+    );
+}
+
+#[test]
+fn missing_external_images_produce_a_warning() {
+    let dir = std::env::temp_dir().join(format!("mammoth-rs-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let document_path = dir.join("document.docx");
+    std::fs::copy(test_data("external-picture.docx"), &document_path).unwrap();
+
+    let options = Options {
+        external_file_access: true,
+        ..Options::default()
+    };
+    let result = mammoth::convert_file_to_html(&document_path, &options).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+
+    assert_eq!(result.value, "");
+    assert_eq!(result.messages.len(), 1);
+    let Message::Warning(message) = &result.messages[0];
+    assert!(
+        message.starts_with("could not open external image: 'tiny-picture.png'"),
+        "message was: {message}"
+    );
+}
+
+#[test]
+fn image_conversion_can_be_customised() {
+    let options = Options {
+        convert_image: images::img_element(|image| {
+            let bytes = image.data.as_ref().map_err(Clone::clone)?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            let mut attributes = html::Attributes::new();
+            attributes.insert(
+                "src".into(),
+                format!(
+                    "{},{}",
+                    &encoded[..2],
+                    image.content_type.as_deref().unwrap_or("")
+                ),
+            );
+            Ok(attributes)
+        }),
+        ..Options::default()
+    };
+    let result = convert("tiny-picture.docx", &options);
+    assert_eq!(result.value, r#"<p><img src="iV,image/png" /></p>"#);
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
 fn word_tables_are_converted_to_html_tables() {
     let expected = "<p>Above</p>\
         <table>\
@@ -155,4 +245,82 @@ fn word_tables_are_converted_to_html_tables() {
     let result = convert_default("tables.docx");
     assert_eq!(result.messages, Vec::<Message>::new());
     assert_eq!(result.value, expected);
+}
+
+fn with_id_prefix() -> Options {
+    Options {
+        id_prefix: "doc-42-".into(),
+        ..Options::default()
+    }
+}
+
+#[test]
+fn footnotes_are_appended_to_text() {
+    let expected = concat!(
+        "<p>Ouch",
+        r##"<sup><a href="#doc-42-footnote-1" id="doc-42-footnote-ref-1">[1]</a></sup>."##,
+        r##"<sup><a href="#doc-42-footnote-2" id="doc-42-footnote-ref-2">[2]</a></sup></p>"##,
+        r##"<ol><li id="doc-42-footnote-1"><p> A tachyon walks into a bar. <a href="#doc-42-footnote-ref-1">↑</a></p></li>"##,
+        r##"<li id="doc-42-footnote-2"><p> Fin. <a href="#doc-42-footnote-ref-2">↑</a></p></li></ol>"##,
+    );
+    let result = convert("footnotes.docx", &with_id_prefix());
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, expected);
+}
+
+#[test]
+fn endnotes_are_appended_to_text() {
+    let expected = concat!(
+        "<p>Ouch",
+        r##"<sup><a href="#doc-42-endnote-2" id="doc-42-endnote-ref-2">[1]</a></sup>."##,
+        r##"<sup><a href="#doc-42-endnote-3" id="doc-42-endnote-ref-3">[2]</a></sup></p>"##,
+        r##"<ol><li id="doc-42-endnote-2"><p> A tachyon walks into a bar. <a href="#doc-42-endnote-ref-2">↑</a></p></li>"##,
+        r##"<li id="doc-42-endnote-3"><p> Fin. <a href="#doc-42-endnote-ref-3">↑</a></p></li></ol>"##,
+    );
+    let result = convert("endnotes.docx", &with_id_prefix());
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, expected);
+}
+
+#[test]
+fn relationships_are_handled_properly_in_footnotes() {
+    let expected = concat!(
+        r##"<p><sup><a href="#doc-42-footnote-1" id="doc-42-footnote-ref-1">[1]</a></sup></p>"##,
+        r##"<ol><li id="doc-42-footnote-1"><p> <a href="http://www.example.com">Example</a> <a href="#doc-42-footnote-ref-1">↑</a></p></li></ol>"##,
+    );
+    let result = convert("footnote-hyperlink.docx", &with_id_prefix());
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, expected);
+}
+
+#[test]
+fn comments_are_included_when_comment_references_are_mapped() {
+    let expected = concat!(
+        "<p>Ouch",
+        r##"<sup><a href="#doc-42-comment-0" id="doc-42-comment-ref-0">[MW1]</a></sup>."##,
+        r##"<sup><a href="#doc-42-comment-2" id="doc-42-comment-ref-2">[MW2]</a></sup></p>"##,
+        r##"<dl><dt id="doc-42-comment-0">Comment [MW1]</dt><dd><p>A tachyon walks into a bar. <a href="#doc-42-comment-ref-0">↑</a></p></dd>"##,
+        r##"<dt id="doc-42-comment-2">Comment [MW2]</dt><dd><p>Fin. <a href="#doc-42-comment-ref-2">↑</a></p></dd></dl>"##,
+    );
+    // Equivalent to the style map `comment-reference => sup`.
+    let options = Options {
+        style_map: vec![StyleMapping::new(
+            DocumentMatcher::CommentReference,
+            HtmlPath::element("sup", false),
+        )],
+        ..with_id_prefix()
+    };
+    let result = convert("comments.docx", &options);
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, expected);
+}
+
+// ---- Not yet ported (later milestones) ----
+
+#[test]
+#[ignore = "milestone 3: numbering and lists"]
+fn simple_list_is_converted_to_list_elements() {
+    let result = convert_default("simple-list.docx");
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert_eq!(result.value, "<ul><li>Apple</li><li>Banana</li></ul>");
 }

@@ -1,19 +1,26 @@
 //! Reading a .docx package into a [`Document`]. Port of mammoth's `docx/__init__.py`.
 
 mod body;
+mod content_types;
+mod dingbats;
+mod files;
 mod relationships;
 mod styles;
 
+use std::cell::RefCell;
 use std::io::{Cursor, Read};
+use std::path::PathBuf;
 
 use zip::ZipArchive;
 
 use crate::Error;
-use crate::documents::Document;
-use crate::results::ConversionResult;
+use crate::documents::{Comment, Document, Note, NoteType};
+use crate::results::{ConversionResult, Message};
 use crate::xml::{self, XmlElement, XmlNode};
 
-use body::BodyReader;
+use body::{BodyReader, PartContext};
+use content_types::ContentTypes;
+use files::Files;
 use relationships::Relationships;
 use styles::Styles;
 
@@ -73,24 +80,34 @@ const NAMESPACES: &[(&str, &str)] = &[
 const RELATIONSHIP_TYPE_PREFIX: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 
-struct DocxFile {
-    archive: ZipArchive<Cursor<Vec<u8>>>,
+/// How to read a .docx.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ReadOptions {
+    /// The directory the .docx lives in, for resolving linked images.
+    pub base_dir: Option<PathBuf>,
+    pub external_file_access: bool,
+}
+
+pub(crate) struct DocxFile {
+    archive: RefCell<ZipArchive<Cursor<Vec<u8>>>>,
 }
 
 impl DocxFile {
     fn open(bytes: Vec<u8>) -> Result<Self, Error> {
         let archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|error| Error::InvalidDocx(format!("not a zip file: {error}")))?;
-        Ok(DocxFile { archive })
+        Ok(DocxFile {
+            archive: RefCell::new(archive),
+        })
     }
 
     fn exists(&self, name: &str) -> bool {
-        self.archive.index_for_name(name).is_some()
+        self.archive.borrow().index_for_name(name).is_some()
     }
 
-    fn read_bytes(&mut self, name: &str) -> Result<Vec<u8>, Error> {
-        let mut entry = self
-            .archive
+    pub(crate) fn read_bytes(&self, name: &str) -> Result<Vec<u8>, Error> {
+        let mut archive = self.archive.borrow_mut();
+        let mut entry = archive
             .by_name(name)
             .map_err(|error| Error::InvalidDocx(format!("could not open {name}: {error}")))?;
         let mut bytes = Vec::new();
@@ -99,14 +116,14 @@ impl DocxFile {
     }
 
     /// Read an XML part, with `mc:AlternateContent` replaced by its fallback.
-    fn read_xml(&mut self, name: &str) -> Result<XmlElement, Error> {
+    fn read_xml(&self, name: &str) -> Result<XmlElement, Error> {
         let bytes = self.read_bytes(name)?;
         let mut root = xml::parse(&bytes, NAMESPACES)?;
         collapse_alternate_content(&mut root);
         Ok(root)
     }
 
-    fn try_read_xml(&mut self, name: &str) -> Result<Option<XmlElement>, Error> {
+    fn try_read_xml(&self, name: &str) -> Result<Option<XmlElement>, Error> {
         if self.exists(name) {
             self.read_xml(name).map(Some)
         } else {
@@ -114,7 +131,7 @@ impl DocxFile {
         }
     }
 
-    fn read_relationships(&mut self, name: &str) -> Result<Relationships, Error> {
+    fn read_relationships(&self, name: &str) -> Result<Relationships, Error> {
         Ok(self
             .try_read_xml(name)?
             .map(|root| Relationships::read(&root))
@@ -147,55 +164,212 @@ fn collapse_alternate_content(element: &mut XmlElement) {
     }
 }
 
-pub(crate) fn read(bytes: Vec<u8>) -> Result<ConversionResult<Document>, Error> {
-    let mut docx = DocxFile::open(bytes)?;
+/// Paths of the parts mammoth reads, found via the package relationships.
+struct PartPaths {
+    main_document: String,
+    comments: String,
+    endnotes: String,
+    footnotes: String,
+    styles: String,
+}
 
+/// Shared state for reading the parts that contain document content.
+struct PackageReader {
+    docx: DocxFile,
+    styles: Styles,
+    content_types: ContentTypes,
+    files: Files,
+}
+
+impl PackageReader {
+    /// Read a part with a fresh body reader using that part's relationships.
+    fn read_part<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&XmlElement, &mut BodyReader) -> Result<ConversionResult<T>, Error>,
+    ) -> Result<Option<ConversionResult<T>>, Error> {
+        let Some(root) = self.docx.try_read_xml(name)? else {
+            return Ok(None);
+        };
+        let relationships = self
+            .docx
+            .read_relationships(&relationships_path_for(name))?;
+        let mut reader = BodyReader::new(PartContext {
+            styles: &self.styles,
+            relationships: &relationships,
+            content_types: &self.content_types,
+            docx: Some(&self.docx),
+            files: &self.files,
+        });
+        read(&root, &mut reader).map(Some)
+    }
+}
+
+pub(crate) fn read(
+    bytes: Vec<u8>,
+    options: &ReadOptions,
+) -> Result<ConversionResult<Document>, Error> {
+    let docx = DocxFile::open(bytes)?;
+    let part_paths = find_part_paths(&docx)?;
+
+    let content_types = docx
+        .try_read_xml("[Content_Types].xml")?
+        .map(|root| ContentTypes::read(&root))
+        .unwrap_or_default();
+    let styles = docx
+        .try_read_xml(&part_paths.styles)?
+        .map(|root| Styles::read(&root))
+        .unwrap_or_default();
+
+    let package = PackageReader {
+        docx,
+        styles,
+        content_types,
+        files: Files {
+            base: options.base_dir.clone(),
+            external_file_access: options.external_file_access,
+        },
+    };
+
+    let mut messages: Vec<Message> = Vec::new();
+    let mut notes: Vec<Note> = Vec::new();
+
+    for (path, note_type) in [
+        (&part_paths.footnotes, NoteType::Footnote),
+        (&part_paths.endnotes, NoteType::Endnote),
+    ] {
+        if let Some(result) =
+            package.read_part(path, |root, reader| Ok(read_notes(root, reader, note_type)))?
+        {
+            notes.extend(result.value);
+            messages.extend(result.messages);
+        }
+    }
+
+    let comments = match package.read_part(&part_paths.comments, |root, reader| {
+        Ok(read_comments(root, reader))
+    })? {
+        Some(result) => {
+            messages.extend(result.messages);
+            result.value
+        }
+        None => Vec::new(),
+    };
+
+    let body = package
+        .read_part(&part_paths.main_document, |root, reader| {
+            let body = root.find_child("w:body").ok_or_else(|| {
+                Error::InvalidDocx(
+                    "Could not find the body element: are you sure this is a docx file?".into(),
+                )
+            })?;
+            let result = reader.read_all(&body.children);
+            Ok(ConversionResult::new(result.elements, result.messages))
+        })?
+        .ok_or_else(|| Error::InvalidDocx("Could not find main document part.".into()))?;
+    messages.extend(body.messages);
+
+    Ok(ConversionResult::new(
+        Document {
+            children: body.value,
+            notes,
+            comments,
+        },
+        messages,
+    ))
+}
+
+fn read_notes(
+    root: &XmlElement,
+    reader: &mut BodyReader,
+    note_type: NoteType,
+) -> ConversionResult<Vec<Note>> {
+    let mut notes = Vec::new();
+    let mut messages = Vec::new();
+    let tag = format!("w:{}", note_type.as_str());
+    for element in root.find_children(&tag) {
+        // Separators are part of the page layout, not notes.
+        if matches!(
+            element.attr("w:type"),
+            Some("continuationSeparator") | Some("separator")
+        ) {
+            continue;
+        }
+        let Some(note_id) = element.attr("w:id") else {
+            continue;
+        };
+        let body = reader.read_all(&element.children);
+        messages.extend(body.messages);
+        notes.push(Note {
+            note_type,
+            note_id: note_id.to_string(),
+            body: body.elements,
+        });
+    }
+    ConversionResult::new(notes, messages)
+}
+
+fn read_comments(root: &XmlElement, reader: &mut BodyReader) -> ConversionResult<Vec<Comment>> {
+    let mut comments = Vec::new();
+    let mut messages = Vec::new();
+    for element in root.find_children("w:comment") {
+        let Some(comment_id) = element.attr("w:id") else {
+            continue;
+        };
+        let optional = |name: &str| {
+            element
+                .attr(name)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let body = reader.read_all(&element.children);
+        messages.extend(body.messages);
+        comments.push(Comment {
+            comment_id: comment_id.to_string(),
+            body: body.elements,
+            author_name: optional("w:author"),
+            author_initials: optional("w:initials"),
+        });
+    }
+    ConversionResult::new(comments, messages)
+}
+
+fn find_part_paths(docx: &DocxFile) -> Result<PartPaths, Error> {
     let package_relationships = docx.read_relationships("_rels/.rels")?;
-    let document_path = find_part_path(
-        &docx,
+    let main_document = find_part_path(
+        docx,
         &package_relationships,
         "officeDocument",
         "",
         "word/document.xml",
     );
-    if !docx.exists(&document_path) {
+    if !docx.exists(&main_document) {
         return Err(Error::InvalidDocx(
             "Could not find main document part. Are you sure this is a valid .docx file?".into(),
         ));
     }
 
-    let (document_dir, _) = split_path(&document_path);
+    let (document_dir, _) = split_path(&main_document);
     let document_relationships =
-        docx.read_relationships(&relationships_path_for(&document_path))?;
-
-    let styles_path = find_part_path(
-        &docx,
-        &document_relationships,
-        "styles",
-        document_dir,
-        "word/styles.xml",
-    );
-    let styles = docx
-        .try_read_xml(&styles_path)?
-        .map(|root| Styles::read(&root))
-        .unwrap_or_default();
-
-    let root = docx.read_xml(&document_path)?;
-    let body = root.find_child("w:body").ok_or_else(|| {
-        Error::InvalidDocx(
-            "Could not find the body element: are you sure this is a docx file?".into(),
+        docx.read_relationships(&relationships_path_for(&main_document))?;
+    let find = |name: &str| {
+        find_part_path(
+            docx,
+            &document_relationships,
+            name,
+            document_dir,
+            &format!("word/{name}.xml"),
         )
-    })?;
+    };
 
-    let mut reader = BodyReader::new(&styles, &document_relationships);
-    let result = reader.read_all(&body.children);
-
-    Ok(ConversionResult::new(
-        Document {
-            children: result.elements,
-        },
-        result.messages,
-    ))
+    Ok(PartPaths {
+        comments: find("comments"),
+        endnotes: find("endnotes"),
+        footnotes: find("footnotes"),
+        styles: find("styles"),
+        main_document: main_document.clone(),
+    })
 }
 
 fn find_part_path(
