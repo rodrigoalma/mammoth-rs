@@ -27,13 +27,22 @@ use std::path::Path;
 
 pub use images::ImageConverter;
 pub use results::{ConversionResult, Message};
-pub use style_map::{DocumentMatcher, HtmlPath, ParagraphMatcher, StyleMapping, StyleMatcher};
+pub use style_map::{
+    DocumentMatcher, HtmlPath, ParagraphMatcher, StyleMapping, StyleMatcher, parse_style_map,
+};
 
 /// Conversion options.
 #[derive(Clone)]
 pub struct Options {
-    /// Mappings checked before the default style map.
+    /// Custom mappings in mammoth's style map language, one per line, e.g.
+    /// `p[style-name='Aside'] => aside`. Checked first. Lines that don't
+    /// parse are skipped with a warning.
+    pub style_map_text: String,
+    /// Custom mappings built in code. Checked after `style_map_text`.
     pub style_map: Vec<StyleMapping>,
+    /// Use a style map embedded in the document (see [`embed_style_map`]),
+    /// checked after the custom mappings.
+    pub include_embedded_style_map: bool,
     /// Whether to fall back to mammoth's built-in style map.
     pub include_default_style_map: bool,
     /// Drop paragraphs with no content (the default) instead of writing `<p></p>`.
@@ -50,7 +59,9 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
+            style_map_text: String::new(),
             style_map: Vec::new(),
+            include_embedded_style_map: true,
             include_default_style_map: true,
             ignore_empty_paragraphs: true,
             id_prefix: String::new(),
@@ -63,7 +74,12 @@ impl Default for Options {
 impl fmt::Debug for Options {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Options")
+            .field("style_map_text", &self.style_map_text)
             .field("style_map", &self.style_map)
+            .field(
+                "include_embedded_style_map",
+                &self.include_embedded_style_map,
+            )
             .field("include_default_style_map", &self.include_default_style_map)
             .field("ignore_empty_paragraphs", &self.ignore_empty_paragraphs)
             .field("id_prefix", &self.id_prefix)
@@ -95,6 +111,18 @@ impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
         Error::Io(error)
     }
+}
+
+/// Return a copy of a .docx with a style map embedded in it. Conversions of
+/// the new file use the embedded map unless
+/// [`Options::include_embedded_style_map`] is off.
+pub fn embed_style_map(docx: &[u8], style_map: &str) -> Result<Vec<u8>, Error> {
+    docx::embedded_style_map::write_style_map(docx, style_map)
+}
+
+/// The style map embedded in a .docx, if any.
+pub fn read_embedded_style_map(docx: &[u8]) -> Result<Option<String>, Error> {
+    docx::embedded_style_map::read_style_map(docx)
 }
 
 /// Read a .docx into mammoth's document model without converting it.
@@ -141,12 +169,25 @@ fn convert(
         base_dir,
         external_file_access: options.external_file_access,
     };
-    let document = docx::read(bytes, &read_options)?;
+    let custom = style_map::parse_style_map(&options.style_map_text);
+    let embedded = if options.include_embedded_style_map {
+        let text = docx::embedded_style_map::read_style_map(&bytes)?.unwrap_or_default();
+        style_map::parse_style_map(&text)
+    } else {
+        ConversionResult::new(Vec::new(), Vec::new())
+    };
 
-    let mut style_map = options.style_map.clone();
+    let mut messages = custom.messages;
+    messages.extend(embedded.messages);
+
+    let mut style_map = custom.value;
+    style_map.extend(options.style_map.iter().cloned());
+    style_map.extend(embedded.value);
     if options.include_default_style_map {
         style_map.extend(style_map::default_style_map());
     }
+
+    let document = docx::read(bytes, &read_options)?;
 
     let html = conversion::convert_document(
         &document.value,
@@ -158,7 +199,7 @@ fn convert(
         },
     );
 
-    let mut messages = document.messages;
+    messages.extend(document.messages);
     messages.extend(html.messages);
     Ok(ConversionResult::new(html.value, messages))
 }

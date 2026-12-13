@@ -3,6 +3,7 @@
 mod body;
 mod content_types;
 mod dingbats;
+pub(crate) mod embedded_style_map;
 mod files;
 mod numbering;
 mod relationships;

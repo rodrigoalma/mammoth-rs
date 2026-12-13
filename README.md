@@ -9,9 +9,13 @@ Why a Rust port: the existing Rust .docx crates read and write the file format, 
 ## Usage
 
 ```sh
-cargo run --release -- document.docx            # HTML to stdout, warnings to stderr
-cargo run --release -- document.docx out.html
+mammoth document.docx                         # HTML to stdout, warnings to stderr
+mammoth document.docx out.html
+mammoth document.docx --style-map custom.map  # custom style mappings
+mammoth document.docx --output-dir out/       # out/document.html plus image files
 ```
+
+Install the CLI with `cargo install --path .` (or `cargo run --release -- ...` from the repo). The options match mammoth's own CLI.
 
 ```rust
 let result = mammoth::convert_file_to_html("document.docx", &mammoth::Options::default())?;
@@ -33,17 +37,17 @@ let options = mammoth::Options {
 };
 ```
 
-Custom style mappings are built in code for now (the style map text language is coming in milestone 4):
+Custom style mappings use mammoth's [style map language](https://github.com/mwilliamson/python-mammoth#writing-style-maps):
 
 ```rust
-use mammoth::{DocumentMatcher, HtmlPath, Options, StyleMapping};
-
-let options = Options {
-    // Same as mammoth's `strike => del`
-    style_map: vec![StyleMapping::new(DocumentMatcher::Strikethrough, HtmlPath::element("del", false))],
-    ..Options::default()
+let options = mammoth::Options {
+    style_map_text: "p[style-name='Aside'] => aside:fresh
+r[style-name='Code'] => code".into(),
+    ..Default::default()
 };
 ```
+
+Style maps can also be embedded in the .docx itself with `mammoth::embed_style_map`, which uses the same format as mammoth, so either library can read a style map embedded by the other.
 
 ## Status
 
@@ -54,11 +58,11 @@ Ported test by test from python-mammoth, using its own test documents. Output is
 | 1. Skeleton | Package reading, styles, paragraphs, runs (bold, italic, underline, strikethrough, caps, super/subscript, highlight), hyperlinks, bookmarks, breaks, tabs, text boxes, deleted paragraphs, default style map, HTML clean-up and writer, CLI | Done |
 | 2. Body parser | Tables (merged cells, header rows), images (embedded, linked, custom converters), footnotes, endnotes, comments, field-code hyperlinks, checkboxes, Wingdings/Symbol characters | Done |
 | 3. Numbering | Lists and nesting from `numbering.xml` (numbering styles, paragraph-style lists, mixed bullet/numbered nesting), paragraph indents | Done |
-| 4. Style map language | Parser for `p[style-name='Heading 1'] => h1:fresh`, embedded style maps | Next |
-| 5. Parity | All python-mammoth tests ported and passing, raw text extraction | Planned |
+| 4. Style map language | Parser for the full style map language, embedded style maps (read and write), CLI `--style-map` and `--output-dir` | Done |
+| 5. Parity | Remaining python-mammoth tests, raw text extraction, Markdown output, transforms | Next |
 | 6. Release | crates.io, WASM build, Markdown via `htmd`, markitdown-rs integration | Planned |
 
-Parity with python-mammoth today (HTML and warnings both compared): 16 of 17 fixture documents, plus 13 of 13 generated documents covering mixed formatting, merged and nested tables, links, images, and lists nested up to four levels deep. The remaining fixture needs embedded style maps (milestone 4).
+Parity with python-mammoth today: the Rust CLI produces byte-identical HTML and warnings to mammoth's CLI on all 30 test documents (17 fixtures plus 13 generated ones with mixed formatting, merged and nested tables, links, images, and lists nested up to four levels), both with the default style map and with a custom one exercising every kind of mapping. `--output-dir` writes identical files too.
 
 Run `cargo test -- --ignored` to see the ported tests still waiting on later milestones.
 

@@ -108,13 +108,89 @@ fn can_read_strict_format() {
     assert_eq!(result.value, "<p>Test</p>");
 }
 
+fn with_style_map(text: &str) -> Options {
+    Options {
+        style_map_text: text.into(),
+        ..Options::default()
+    }
+}
+
 #[test]
-fn embedded_style_maps_can_be_disabled() {
-    // Embedded style maps aren't read yet, so this matches mammoth with
-    // include_embedded_style_map=False.
+fn embedded_style_map_is_used_if_present() {
     let result = convert_default("embedded-style-map.docx");
+    assert_eq!(result.value, "<h1>Walking on imported air</h1>");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn explicit_style_map_takes_precedence_over_embedded_style_map() {
+    let result = convert("embedded-style-map.docx", &with_style_map("p => p"));
     assert_eq!(result.value, "<p>Walking on imported air</p>");
     assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn explicit_style_map_is_combined_with_embedded_style_map() {
+    let result = convert("embedded-style-map.docx", &with_style_map("r => strong"));
+    assert_eq!(
+        result.value,
+        "<h1><strong>Walking on imported air</strong></h1>"
+    );
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn embedded_style_maps_can_be_disabled() {
+    let options = Options {
+        include_embedded_style_map: false,
+        ..Options::default()
+    };
+    let result = convert("embedded-style-map.docx", &options);
+    assert_eq!(result.value, "<p>Walking on imported air</p>");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn embedded_style_map_can_be_written_and_then_read() {
+    let original = std::fs::read(test_data("single-paragraph.docx")).unwrap();
+    let docx = mammoth::embed_style_map(&original, "p => h1").unwrap();
+    assert_eq!(
+        mammoth::read_embedded_style_map(&docx).unwrap().as_deref(),
+        Some("p => h1")
+    );
+    let options = Options {
+        ignore_empty_paragraphs: false,
+        ..Options::default()
+    };
+    let result = mammoth::convert_to_html(docx, &options).unwrap();
+    assert_eq!(result.value, "<h1>Walking on imported air</h1>");
+    assert_eq!(result.messages, Vec::<Message>::new());
+}
+
+#[test]
+fn warning_if_style_mapping_is_not_understood() {
+    let result = convert("single-paragraph.docx", &with_style_map("\n!!!!\np => h1"));
+    assert_eq!(result.value, "<h1>Walking on imported air</h1>");
+    assert_eq!(
+        result.messages,
+        vec![Message::warning(
+            "Did not understand this style mapping, so ignored it: !!!!"
+        )]
+    );
+}
+
+#[test]
+fn style_map_text_works_for_run_properties() {
+    let underline = convert("underline.docx", &with_style_map("u => em"));
+    assert_eq!(
+        underline.value,
+        "<p><strong>The <em>Sunset</em> Tree</strong></p>"
+    );
+    let strike = convert("strikethrough.docx", &with_style_map("strike => del"));
+    assert_eq!(
+        strike.value,
+        "<p><del>Today's Special: Salmon</del> Sold out</p>"
+    );
 }
 
 #[test]

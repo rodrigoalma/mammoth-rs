@@ -6,6 +6,10 @@
 //! style map below mirrors mammoth's built-in one (minus lists, which arrive
 //! with numbering support).
 
+mod parser;
+
+pub use parser::{ParseError, parse_style_map, parse_style_mapping};
+
 use crate::documents::{BreakType, NumberingLevel};
 use crate::html::{Attributes, Node, Tag};
 
@@ -189,95 +193,72 @@ impl StyleMapping {
     }
 }
 
-/// Mammoth's built-in style map, minus list mappings (coming with numbering).
+/// Mammoth's built-in style map, in mammoth's own text format.
+pub const DEFAULT_STYLE_MAP: &str = r#"
+p.Heading1 => h1:fresh
+p.Heading2 => h2:fresh
+p.Heading3 => h3:fresh
+p.Heading4 => h4:fresh
+p.Heading5 => h5:fresh
+p.Heading6 => h6:fresh
+p[style-name='Heading 1'] => h1:fresh
+p[style-name='Heading 2'] => h2:fresh
+p[style-name='Heading 3'] => h3:fresh
+p[style-name='Heading 4'] => h4:fresh
+p[style-name='Heading 5'] => h5:fresh
+p[style-name='Heading 6'] => h6:fresh
+p[style-name='heading 1'] => h1:fresh
+p[style-name='heading 2'] => h2:fresh
+p[style-name='heading 3'] => h3:fresh
+p[style-name='heading 4'] => h4:fresh
+p[style-name='heading 5'] => h5:fresh
+p[style-name='heading 6'] => h6:fresh
+
+# Apple Pages
+p.Heading => h1:fresh
+p[style-name='Heading'] => h1:fresh
+
+r[style-name='Strong'] => strong
+
+p[style-name='footnote text'] => p:fresh
+r[style-name='footnote reference'] =>
+p[style-name='endnote text'] => p:fresh
+r[style-name='endnote reference'] =>
+p[style-name='annotation text'] => p:fresh
+r[style-name='annotation reference'] =>
+
+# LibreOffice
+p[style-name='Footnote'] => p:fresh
+r[style-name='Footnote anchor'] =>
+p[style-name='Endnote'] => p:fresh
+r[style-name='Endnote anchor'] =>
+
+p:unordered-list(1) => ul > li:fresh
+p:unordered-list(2) => ul|ol > li > ul > li:fresh
+p:unordered-list(3) => ul|ol > li > ul|ol > li > ul > li:fresh
+p:unordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+p:unordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ul > li:fresh
+p:ordered-list(1) => ol > li:fresh
+p:ordered-list(2) => ul|ol > li > ol > li:fresh
+p:ordered-list(3) => ul|ol > li > ul|ol > li > ol > li:fresh
+p:ordered-list(4) => ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+p:ordered-list(5) => ul|ol > li > ul|ol > li > ul|ol > li > ul|ol > li > ol > li:fresh
+
+r[style-name='Hyperlink'] =>
+
+p[style-name='Normal'] => p:fresh
+
+# Apple Pages
+p.Body => p:fresh
+p[style-name='Body'] => p:fresh
+"#;
+
+/// Mammoth's built-in style map, checked after any custom mappings.
 pub fn default_style_map() -> Vec<StyleMapping> {
-    use DocumentMatcher::Run as R;
-    #[allow(non_snake_case)]
-    fn P(style: StyleMatcher) -> DocumentMatcher {
-        DocumentMatcher::Paragraph(style.into())
-    }
-
-    let fresh = |tag: &str| HtmlPath::element(tag, true);
-    let mut map = Vec::new();
-
-    for level in 1..=6 {
-        let heading = format!("h{level}");
-        map.push(StyleMapping::new(
-            P(StyleMatcher::id(&format!("Heading{level}"))),
-            fresh(&heading),
-        ));
-    }
-    for prefix in ["Heading", "heading"] {
-        for level in 1..=6 {
-            map.push(StyleMapping::new(
-                P(StyleMatcher::name(&format!("{prefix} {level}"))),
-                fresh(&format!("h{level}")),
-            ));
-        }
-    }
-
-    let mut push = |matcher, path| map.push(StyleMapping::new(matcher, path));
-
-    // Apple Pages
-    push(P(StyleMatcher::id("Heading")), fresh("h1"));
-    push(P(StyleMatcher::name("Heading")), fresh("h1"));
-
-    push(
-        R(StyleMatcher::name("Strong")),
-        HtmlPath::element("strong", false),
-    );
-
-    push(P(StyleMatcher::name("footnote text")), fresh("p"));
-    push(
-        R(StyleMatcher::name("footnote reference")),
-        HtmlPath::empty(),
-    );
-    push(P(StyleMatcher::name("endnote text")), fresh("p"));
-    push(
-        R(StyleMatcher::name("endnote reference")),
-        HtmlPath::empty(),
-    );
-    push(P(StyleMatcher::name("annotation text")), fresh("p"));
-    push(
-        R(StyleMatcher::name("annotation reference")),
-        HtmlPath::empty(),
-    );
-
-    // LibreOffice
-    push(P(StyleMatcher::name("Footnote")), fresh("p"));
-    push(R(StyleMatcher::name("Footnote anchor")), HtmlPath::empty());
-    push(P(StyleMatcher::name("Endnote")), fresh("p"));
-    push(R(StyleMatcher::name("Endnote anchor")), HtmlPath::empty());
-
-    // Lists: `p:unordered-list(2) => ul|ol > li > ul > li:fresh` and so on.
-    // Outer levels may be either list type, so a bulleted sub-list can sit
-    // inside a numbered list.
-    for is_ordered in [false, true] {
-        let list_tag = if is_ordered { "ol" } else { "ul" };
-        for level in 1..=5 {
-            let mut elements: Vec<(&[&str], bool)> = Vec::new();
-            for _ in 1..level {
-                elements.push((&["ul", "ol"], false));
-                elements.push((&["li"], false));
-            }
-            elements.push((std::slice::from_ref(&list_tag), false));
-            elements.push((&["li"], true));
-            push(
-                DocumentMatcher::Paragraph(ParagraphMatcher::list(level, is_ordered)),
-                HtmlPath::elements(&elements),
-            );
-        }
-    }
-
-    push(R(StyleMatcher::name("Hyperlink")), HtmlPath::empty());
-
-    push(P(StyleMatcher::name("Normal")), fresh("p"));
-
-    // Apple Pages
-    push(P(StyleMatcher::id("Body")), fresh("p"));
-    push(P(StyleMatcher::name("Body")), fresh("p"));
-
-    map
+    static DEFAULT: std::sync::OnceLock<Vec<StyleMapping>> = std::sync::OnceLock::new();
+    DEFAULT
+        .get_or_init(|| parse_style_map(DEFAULT_STYLE_MAP).value)
+        .clone()
 }
 
 #[cfg(test)]
